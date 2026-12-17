@@ -10,12 +10,12 @@ const ink = Color(0xFF17272C);
 
 // ذخیره‌ی محلی (در مرحله‌ی ۲ با دیتابیس جایگزین می‌شود)
 bool fa = true, dark = false;
-List<Map<String, dynamic>> courses = [], tasks = [], sessions = [];
+List<Map<String, dynamic>> courses = [], tasks = [], sessions = [], notes = [];
 String tr(String f, String e) => fa ? f : e;
 
 Future<void> save() async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions}));
+  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes}));
 }
 
 Future<void> main() async {
@@ -28,6 +28,7 @@ Future<void> main() async {
     courses = List<Map<String, dynamic>>.from(d['courses']);
     tasks = List<Map<String, dynamic>>.from(d['tasks']);
     sessions = List<Map<String, dynamic>>.from(d['sessions'] ?? []);
+    notes = List<Map<String, dynamic>>.from(d['notes'] ?? []);
   }
   runApp(const App());
 }
@@ -106,11 +107,15 @@ class _AppState extends State<App> {
           body: SafeArea(
             child: wide ? Row(children: [sidebar(), Expanded(child: body)]) : body,
           ),
-          floatingActionButton: tab == 1 || tab == 2
+          floatingActionButton: tab == 1 || tab == 2 || tab == 5
               ? FloatingActionButton(
                   backgroundColor: teal,
                   foregroundColor: Colors.white,
-                  onPressed: () => tab == 1 ? editCourse(context) : editTask(context),
+                  onPressed: () => tab == 1
+                      ? editCourse(context)
+                      : tab == 2
+                          ? editTask(context)
+                          : openNote(context),
                   child: const Icon(Icons.add))
               : null,
           bottomNavigationBar: wide
@@ -156,6 +161,7 @@ class _AppState extends State<App> {
     if (tab == 1) return courseList(context);
     if (tab == 2) return taskList(context);
     if (tab == 3) return examList(context);
+    if (tab == 5) return noteList(context);
     if (tab == 7) return timerPage();
     if (tab == 10) {
       return [
@@ -549,6 +555,74 @@ class _AppState extends State<App> {
     if (ok) change(() => c['exam'] = {'date': date.toIso8601String(), 'time': time.text, 'room': room.text});
   }
 
+  // ---------- جزوه‌ها ----------
+  String query = '';
+  String? noteCourse;
+
+  List<Widget> noteList(BuildContext context) {
+    bool match(Map n) =>
+        (noteCourse == null || n['course'] == noteCourse) &&
+        '${n['title']} ${n['body']} ${(n['checks'] as List).map((c) => c['text']).join(' ')}'
+            .toLowerCase()
+            .contains(query.toLowerCase());
+    final list = notes.where(match).toList()
+      ..sort((a, b) {
+        if (a['pin'] != b['pin']) return a['pin'] ? -1 : 1;
+        return (b['date'] as String).compareTo(a['date']);
+      });
+    return [
+      title(pageName(5)),
+      TextFormField(
+          initialValue: query,
+          decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('جست‌وجو', 'Search')),
+          onChanged: (v) => setState(() => query = v)),
+      const SizedBox(height: 10),
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        ChoiceChip(
+            label: Text(tr('همه', 'All')), selected: noteCourse == null, onSelected: (_) => setState(() => noteCourse = null)),
+        for (final c in courses)
+          ChoiceChip(
+              label: Text(c['name']),
+              selected: noteCourse == c['id'],
+              onSelected: (_) => setState(() => noteCourse = c['id'])),
+      ]),
+      const SizedBox(height: 12),
+      if (list.isEmpty) card(Text(tr('جزوه‌ای پیدا نشد. با + بساز', 'No notes. Tap + to write one'))),
+      for (final n in list)
+        card(
+          Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(n['title'] == '' ? tr('بدون عنوان', 'Untitled') : n['title'],
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                if (n['body'] != '') Text(n['body'], maxLines: 2, overflow: TextOverflow.ellipsis),
+                Text('${courseName(n['course'])} · ${dateText(n['date'])}', style: const TextStyle(fontSize: 12)),
+              ]),
+            ),
+            IconButton(
+                icon: Icon(n['pin'] ? Icons.push_pin : Icons.push_pin_outlined),
+                onPressed: () => change(() => n['pin'] = !n['pin'])),
+            IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => change(() => notes.remove(n))),
+          ]),
+          onTap: () => openNote(context, n),
+        ),
+    ];
+  }
+
+  Future<void> openNote(BuildContext context, [Map<String, dynamic>? old]) async {
+    final note = old ??
+        <String, dynamic>{
+          'title': '',
+          'body': '',
+          'course': noteCourse,
+          'date': DateTime.now().toIso8601String(),
+          'pin': false,
+          'checks': [],
+        };
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => NoteEditor(note)));
+    setState(() {});
+  }
+
   // ---------- تایمر مطالعه ----------
   Timer? ticker;
   int seconds = 0; // زمان سپری‌شده‌ی بازه‌ی فعلی
@@ -676,4 +750,67 @@ class _AppState extends State<App> {
     ];
   }
 
+}
+
+class NoteEditor extends StatefulWidget {
+  const NoteEditor(this.note, {super.key});
+  final Map<String, dynamic> note;
+  @override
+  State<NoteEditor> createState() => _NoteEditorState();
+}
+
+class _NoteEditorState extends State<NoteEditor> {
+  Map<String, dynamic> get n => widget.note;
+
+  // ذخیره‌ی خودکار بعد از هر تغییر
+  void auto(VoidCallback f) {
+    setState(f);
+    if (!notes.contains(n)) notes.add(n);
+    save();
+  }
+
+  TextDirection dir(String s) {
+    if (s.isEmpty) return fa ? TextDirection.rtl : TextDirection.ltr;
+    return RegExp(r'^[^A-Za-z]*[\u0600-\u06FF]').hasMatch(s) ? TextDirection.rtl : TextDirection.ltr;
+  }
+
+  Widget field(Map m, String key, String hint, {int? lines = 1, TextStyle? style}) => TextFormField(
+        key: ValueKey('${identityHashCode(m)}$key'),
+        initialValue: m[key],
+        maxLines: lines,
+        style: style,
+        textDirection: dir(m[key]),
+        decoration: InputDecoration(hintText: hint, border: InputBorder.none),
+        onChanged: (v) => auto(() => m[key] = v),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final checks = n['checks'] as List;
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('ذخیره‌ی خودکار', 'Auto saved'), style: const TextStyle(fontSize: 14))),
+      body: ListView(padding: const EdgeInsets.all(18), children: [
+        field(n, 'title', tr('عنوان', 'Title'), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final c in courses)
+            ChoiceChip(
+                label: Text(c['name']), selected: n['course'] == c['id'], onSelected: (_) => auto(() => n['course'] = c['id'])),
+        ]),
+        field(n, 'body', tr('جزوه‌ات را بنویس…', 'Write your note…'), lines: null),
+        const Divider(),
+        for (final c in checks)
+          Row(key: ObjectKey(c), children: [
+            Checkbox(value: c['done'], onChanged: (v) => auto(() => c['done'] = v)),
+            Expanded(
+                child: field(c, 'text', tr('مورد', 'Item'),
+                    style: TextStyle(decoration: c['done'] ? TextDecoration.lineThrough : null))),
+            IconButton(icon: const Icon(Icons.close, size: 16), onPressed: () => auto(() => checks.remove(c))),
+          ]),
+        TextButton.icon(
+            icon: const Icon(Icons.add),
+            label: Text(tr('مورد چک‌لیست', 'Checklist item')),
+            onPressed: () => auto(() => checks.add({'text': '', 'done': false}))),
+      ]),
+    );
+  }
 }
