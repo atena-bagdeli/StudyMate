@@ -1,6 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:http/http.dart' as http;
+import 'package:record/record.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shamsi_date/shamsi_date.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,11 +20,12 @@ bool fa = true, dark = false;
 List<Map<String, dynamic>> courses = [], tasks = [], sessions = [], notes = [];
 List<Map<String, dynamic>> terms = []; // ترم‌های آرشیوشده
 String termName = '';
+List<Map<String, dynamic>> voices = []; // مشخصات صداها؛ خود صدا جدا ذخیره می‌شود
 String tr(String f, String e) => fa ? f : e;
 
 Future<void> save() async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName}));
+  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName, 'voices': voices}));
 }
 
 Future<void> main() async {
@@ -33,6 +41,7 @@ Future<void> main() async {
     notes = List<Map<String, dynamic>>.from(d['notes'] ?? []);
     terms = List<Map<String, dynamic>>.from(d['terms'] ?? []);
     termName = d['termName'] ?? '';
+    voices = List<Map<String, dynamic>>.from(d['voices'] ?? []);
   }
   runApp(const App());
 }
@@ -53,6 +62,7 @@ class _AppState extends State<App> {
   @override
   void initState() {
     super.initState();
+    player.onPlayerComplete.listen((_) => setState(() => playing = null));
     // هر ۳۰ ثانیه یادآور کلاس‌ها تازه می‌شود
     minute = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
     Future.delayed(const Duration(milliseconds: 1200), () {
@@ -175,6 +185,7 @@ class _AppState extends State<App> {
     if (tab == 3) return examList(context);
     if (tab == 4) return calendar(context);
     if (tab == 5) return noteList(context);
+    if (tab == 6) return voicePage(context);
     if (tab == 7) return timerPage();
     if (tab == 8) return statsPage(context);
     if (tab == 9) return termPage(context);
@@ -184,6 +195,7 @@ class _AppState extends State<App> {
         card(SwitchListTile(
             title: Text(tr('تم تاریک', 'Dark mode')), value: dark, onChanged: (v) => change(() => dark = v))),
         card(SwitchListTile(title: const Text('English'), value: !fa, onChanged: (v) => change(() => fa = !v))),
+        ...dataTools(context),
         card(Text(tr('StudyMate، برنامه‌ریز تحصیلی آفلاین', 'StudyMate, an offline study planner')), color: pastels[1]),
       ];
     }
@@ -589,6 +601,250 @@ class _AppState extends State<App> {
     if (ok) change(() => c['exam'] = {'date': date.toIso8601String(), 'time': time.text, 'room': room.text});
   }
 
+  // ---------- یادداشت صوتی ----------
+  final recorder = AudioRecorder();
+  final player = AudioPlayer();
+  final watch = Stopwatch();
+  bool recording = false, paused = false;
+  String? playing, voiceCourse;
+  String voiceId = '';
+
+  Future<void> record(BuildContext context) async {
+    try {
+      if (!await recorder.hasPermission()) {
+        if (context.mounted) say(context, tr('اجازه‌ی میکروفون داده نشد', 'Microphone permission denied'));
+        return;
+      }
+      await player.stop();
+      voiceId = 'voice_${DateTime.now().millisecondsSinceEpoch}';
+      final path = kIsWeb ? '' : '${(await getApplicationDocumentsDirectory()).path}/$voiceId.m4a';
+      await recorder.start(
+          const RecordConfig(encoder: kIsWeb ? AudioEncoder.opus : AudioEncoder.aacLc, bitRate: 32000),
+          path: path);
+      watch
+        ..reset()
+        ..start();
+      setState(() {
+        recording = true;
+        paused = false;
+        playing = null;
+      });
+    } catch (e) {
+      if (context.mounted) say(context, '$e');
+    }
+  }
+
+  Future<void> pauseRecord() async {
+    paused ? await recorder.resume() : await recorder.pause();
+    paused ? watch.start() : watch.stop();
+    setState(() => paused = !paused);
+  }
+
+  Future<void> stopRecord(BuildContext context) async {
+    final url = await recorder.stop();
+    watch.stop();
+    setState(() => recording = false);
+    if (url == null) return;
+    try {
+      final id = voiceId;
+      if (kIsWeb) {
+        final bytes = await http.readBytes(Uri.parse(url));
+        final p = await SharedPreferences.getInstance();
+        await p.setString(id, base64Encode(bytes));
+      }
+      change(() => voices.add({
+            'id': id,
+            if (!kIsWeb) 'path': url,
+            'name': '${tr('ضبط', 'Recording')} ${voices.length + 1}',
+            'course': voiceCourse,
+            'sec': watch.elapsed.inSeconds,
+            'date': DateTime.now().toIso8601String(),
+          }));
+    } catch (_) {
+      if (context.mounted) say(context, tr('ذخیره نشد. شاید حافظه‌ی مرورگر پر است.', 'Not saved. Browser storage may be full.'));
+    }
+  }
+
+  Future<void> play(BuildContext context, String id) async {
+    await player.stop();
+    if (playing == id) {
+      setState(() => playing = null);
+      return;
+    }
+    if (kIsWeb) {
+      final data = (await SharedPreferences.getInstance()).getString(id);
+      if (data != null) await player.play(UrlSource('data:audio/webm;base64,$data'));
+      if (data == null) return;
+    } else {
+      final found = voices.where((v) => v['id'] == id);
+      final path = found.isEmpty ? null : found.first['path'] as String?;
+      if (path == null || !await File(path).exists()) {
+        if (context.mounted) say(context, tr('فایل صدا پیدا نشد', 'Audio not found'));
+        return;
+      }
+      await player.play(DeviceFileSource(path));
+    }
+    setState(() => playing = id);
+  }
+
+  Future<void> removeAudio(Map v) async {
+    (await SharedPreferences.getInstance()).remove(v['id']);
+    if (!kIsWeb && v['path'] != null) {
+      final file = File(v['path']);
+      if (await file.exists()) await file.delete();
+    }
+  }
+
+  List<Widget> voicePage(BuildContext context) => [
+        title(pageName(6)),
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final c in courses)
+            ChoiceChip(
+                label: Text(c['name']),
+                selected: voiceCourse == c['id'],
+                onSelected: (_) => setState(() => voiceCourse = c['id'])),
+        ]),
+        const SizedBox(height: 12),
+        card(
+          Column(children: [
+            Text(recording ? (paused ? tr('متوقف', 'Paused') : tr('در حال ضبط…', 'Recording…')) : tr('آماده‌ی ضبط', 'Ready')),
+            const SizedBox(height: 12),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton.filled(
+                  iconSize: 40,
+                  style: IconButton.styleFrom(backgroundColor: pastels[0], foregroundColor: ink),
+                  icon: Icon(!recording ? Icons.mic : paused ? Icons.play_arrow : Icons.pause),
+                  onPressed: () => recording ? pauseRecord() : record(context)),
+              if (recording)
+                IconButton(iconSize: 40, icon: const Icon(Icons.stop), onPressed: () => stopRecord(context)),
+            ]),
+          ]),
+          color: teal,
+        ),
+        for (final v in voices.reversed)
+          card(Row(children: [
+            IconButton(
+                icon: Icon(playing == v['id'] ? Icons.stop_circle : Icons.play_circle), onPressed: () => play(context, v['id'])),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(v['name'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text('${courseName(v['course'])} · ${dateText(v['date'])} · ${clock(v['sec'])}',
+                    style: const TextStyle(fontSize: 12)),
+              ]),
+            ),
+            IconButton(
+                icon: const Icon(Icons.edit, size: 18),
+                onPressed: () async {
+                  final name = TextEditingController(text: v['name']);
+                  final ok = await dialog(context, tr('تغییر نام', 'Rename'), (set) => [input(name, tr('نام', 'Name'))]);
+                  if (ok && name.text.trim().isNotEmpty) change(() => v['name'] = name.text.trim());
+                }),
+            IconButton(
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () async {
+                  if (!await confirm(context, tr('حذف صدا', 'Delete audio'), v['name'], tr('حذف', 'Delete'))) return;
+                  await player.stop();
+                  await removeAudio(v);
+                  change(() => voices.remove(v));
+                }),
+          ])),
+      ];
+
+  // ---------- پشتیبان‌گیری و حذف ----------
+  Future<bool> confirm(BuildContext context, String head, String text, String yes) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(title: Text(head), content: Text(text), actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('لغو', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
+        ]),
+      ) ??
+      false;
+
+  void say(BuildContext context, String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> backup(BuildContext context) async {
+    await save();
+    final p = await SharedPreferences.getInstance();
+    await Clipboard.setData(ClipboardData(text: p.getString('studymate')!));
+    if (context.mounted) {
+      say(context, tr('کپی شد. آن را در Notepad بچسبان و ذخیره کن.', 'Copied. Paste it into a text file and save.'));
+    }
+  }
+
+  Future<void> restore(BuildContext context) async {
+    final text = TextEditingController();
+    final ok = await dialog(context, tr('بازیابی پشتیبان', 'Restore backup'), (set) => [
+          Text(tr('متن پشتیبان را اینجا بچسبان. اطلاعات فعلی جایگزین می‌شود.',
+              'Paste the backup text. Current data will be replaced.')),
+          TextField(controller: text, maxLines: 5),
+        ]);
+    if (!ok) return;
+    try {
+      final d = jsonDecode(text.text);
+      List<Map<String, dynamic>> read(String key) => List<Map<String, dynamic>>.from(d[key] ?? []);
+      // اول همه خوانده می‌شود تا با متن خراب چیزی پاک نشود
+      if (d['courses'] == null || d['tasks'] == null) throw const FormatException();
+      final data = [read('courses'), read('tasks'), read('sessions'), read('notes'), read('terms'), read('voices')];
+      if (ticker != null) pauseTimer();
+      change(() {
+        final lists = [courses, tasks, sessions, notes, terms, voices];
+        for (var i = 0; i < lists.length; i++) {
+          lists[i]
+            ..clear()
+            ..addAll(data[i]);
+        }
+        termName = d['termName'] ?? '';
+        seconds = 0;
+        openCourse = null;
+        noteCourse = null;
+        studyCourse = null;
+      });
+      if (context.mounted) say(context, tr('بازیابی شد', 'Restored'));
+    } catch (_) {
+      if (context.mounted) say(context, tr('متن پشتیبان درست نیست', 'Invalid backup text'));
+    }
+  }
+
+  Future<void> clearAll(BuildContext context) async {
+    if (!await confirm(context, tr('حذف همه‌ی اطلاعات', 'Clear all data'),
+        tr('همه‌ی ترم‌ها، درس‌ها و جزوه‌ها پاک می‌شوند.', 'All terms, courses and notes will be deleted.'),
+        tr('ادامه', 'Continue'))) {
+      return;
+    }
+    if (!context.mounted) return;
+    if (!await confirm(context, tr('مطمئنی؟', 'Are you sure?'),
+        tr('این کار برگشت ندارد.', 'This cannot be undone.'), tr('پاک کن', 'Delete'))) {
+      return;
+    }
+    for (final v in [...voices, for (final t in terms) ...(t['voices'] ?? [])]) {
+      await removeAudio(v);
+    }
+    await player.stop();
+    if (ticker != null) pauseTimer();
+    change(() {
+      for (final list in [courses, tasks, sessions, notes, terms, voices]) {
+        list.clear();
+      }
+      termName = '';
+      seconds = 0;
+      openCourse = null;
+      noteCourse = null;
+      studyCourse = null;
+    });
+  }
+
+  List<Widget> dataTools(BuildContext context) => [
+        title(tr('مدیریت اطلاعات', 'Data')),
+        card(Row(children: [const Icon(Icons.copy), const SizedBox(width: 10), Text(tr('گرفتن نسخه‌ی پشتیبان', 'Back up'))]),
+            onTap: () => backup(context)),
+        card(Row(children: [const Icon(Icons.restore), const SizedBox(width: 10), Text(tr('بازیابی پشتیبان', 'Restore'))]),
+            onTap: () => restore(context)),
+        card(Row(children: [const Icon(Icons.delete_forever), const SizedBox(width: 10), Text(tr('حذف همه‌ی اطلاعات', 'Clear all data'))]),
+            color: pastels[0], onTap: () => clearAll(context)),
+      ];
+
   // ---------- ترم‌ها ----------
   String get currentTerm => termName == '' ? tr('ترم فعلی', 'Current term') : termName;
 
@@ -602,11 +858,12 @@ class _AppState extends State<App> {
         'tasks': [...tasks],
         'sessions': [...sessions],
         'notes': [...notes],
+        'voices': [...voices],
       });
-      final data = {'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes};
+      final data = {'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'voices': voices};
       data.forEach((key, list) {
         list.clear();
-        if (from != null) list.addAll(List<Map<String, dynamic>>.from(from[key]));
+        if (from != null) list.addAll(List<Map<String, dynamic>>.from(from[key] ?? []));
       });
       terms.remove(from);
       termName = name;
@@ -662,7 +919,11 @@ class _AppState extends State<App> {
                           Text(tr('همه‌ی اطلاعات «${t['name']}» پاک شود؟ برگشت ندارد. برای حذف «ذخیره» را بزن.',
                               'Delete all data of "${t['name']}"? This cannot be undone. Press Save to delete.')),
                         ]);
-                    if (ok) change(() => terms.remove(t));
+                    if (!ok) return;
+                    for (final v in (t['voices'] ?? []) as List) {
+                      await removeAudio(v);
+                    }
+                    change(() => terms.remove(t));
                   }),
             ]),
             color: pastels[i % pastels.length],
@@ -875,6 +1136,17 @@ class _AppState extends State<App> {
           }),
       for (final n in myNotes)
         card(Text(n['title'] == '' ? tr('بدون عنوان', 'Untitled') : n['title']), onTap: () => openNote(context, n)),
+      title(tr('صداهای ضبط‌شده', 'Voice notes')),
+      if (!voices.any((v) => v['course'] == c['id'])) card(Text(tr('صدایی ثبت نشده', 'No recordings'))),
+      for (final v in voices.reversed.where((v) => v['course'] == c['id']))
+        card(
+          Row(children: [
+            Icon(playing == v['id'] ? Icons.stop_circle : Icons.play_circle),
+            const SizedBox(width: 10),
+            Expanded(child: Text('${v['name']} · ${dateText(v['date'])} · ${clock(v['sec'])}')),
+          ]),
+          onTap: () => play(context, v['id']),
+        ),
     ];
   }
 
@@ -1044,6 +1316,8 @@ class _AppState extends State<App> {
   @override
   void dispose() {
     ticker?.cancel();
+    recorder.dispose();
+    player.dispose();
     minute?.cancel();
     super.dispose();
   }
@@ -1227,6 +1501,14 @@ class _NoteEditorState extends State<NoteEditor> {
       appBar: AppBar(title: Text(tr('ذخیره‌ی خودکار', 'Auto saved'), style: const TextStyle(fontSize: 14))),
       body: ListView(padding: const EdgeInsets.all(18), children: [
         field(n, 'title', tr('عنوان', 'Title'), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+              courses.isEmpty
+                  ? tr('هنوز درسی در این ترم نداری. اول از صفحه‌ی «درس‌ها» اضافه کن.', 'No courses in this term yet. Add one first.')
+                  : tr('این جزوه برای کدام درس است؟', 'Which course is this note for?'),
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ),
         Wrap(spacing: 8, runSpacing: 4, children: [
           for (final c in courses)
             ChoiceChip(
