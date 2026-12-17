@@ -11,11 +11,13 @@ const ink = Color(0xFF17272C);
 // ذخیره‌ی محلی (در مرحله‌ی ۲ با دیتابیس جایگزین می‌شود)
 bool fa = true, dark = false;
 List<Map<String, dynamic>> courses = [], tasks = [], sessions = [], notes = [];
+List<Map<String, dynamic>> terms = []; // ترم‌های آرشیوشده
+String termName = '';
 String tr(String f, String e) => fa ? f : e;
 
 Future<void> save() async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes}));
+  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName}));
 }
 
 Future<void> main() async {
@@ -29,6 +31,8 @@ Future<void> main() async {
     tasks = List<Map<String, dynamic>>.from(d['tasks']);
     sessions = List<Map<String, dynamic>>.from(d['sessions'] ?? []);
     notes = List<Map<String, dynamic>>.from(d['notes'] ?? []);
+    terms = List<Map<String, dynamic>>.from(d['terms'] ?? []);
+    termName = d['termName'] ?? '';
   }
   runApp(const App());
 }
@@ -173,6 +177,7 @@ class _AppState extends State<App> {
     if (tab == 5) return noteList(context);
     if (tab == 7) return timerPage();
     if (tab == 8) return statsPage(context);
+    if (tab == 9) return termPage(context);
     if (tab == 10) {
       return [
         title(pageName(10)),
@@ -583,6 +588,87 @@ class _AppState extends State<App> {
         ]);
     if (ok) change(() => c['exam'] = {'date': date.toIso8601String(), 'time': time.text, 'room': room.text});
   }
+
+  // ---------- ترم‌ها ----------
+  String get currentTerm => termName == '' ? tr('ترم فعلی', 'Current term') : termName;
+
+  // ترم فعلی را آرشیو و ترم دیگری را (یا یک ترم خالی) باز می‌کند
+  void openTerm(String name, [Map<String, dynamic>? from]) {
+    if (ticker != null || seconds > 0) stopTimer();
+    change(() {
+      terms.add({
+        'name': currentTerm,
+        'courses': [...courses],
+        'tasks': [...tasks],
+        'sessions': [...sessions],
+        'notes': [...notes],
+      });
+      final data = {'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes};
+      data.forEach((key, list) {
+        list.clear();
+        if (from != null) list.addAll(List<Map<String, dynamic>>.from(from[key]));
+      });
+      terms.remove(from);
+      termName = name;
+      openCourse = null;
+      noteCourse = null;
+      studyCourse = null;
+    });
+  }
+
+  Future<String?> askName(BuildContext context, String head, String initial) async {
+    final name = TextEditingController(text: initial);
+    final ok = await dialog(context, head, (set) => [input(name, tr('نام ترم', 'Term name'))]);
+    return ok && name.text.trim().isNotEmpty ? name.text.trim() : null;
+  }
+
+  List<Widget> termPage(BuildContext context) => [
+        title(pageName(9)),
+        card(
+          Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(currentTerm, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                Text(tr('ترم فعال · ${courses.length} درس', 'Active · ${courses.length} courses')),
+              ]),
+            ),
+            IconButton(
+                icon: const Icon(Icons.edit),
+                onPressed: () async {
+                  final n = await askName(context, tr('تغییر نام', 'Rename'), currentTerm);
+                  if (n != null) change(() => termName = n);
+                }),
+          ]),
+          color: teal,
+        ),
+        FilledButton.icon(
+            icon: const Icon(Icons.add),
+            label: Text(tr('شروع ترم جدید', 'Start new term')),
+            onPressed: () async {
+              final n = await askName(context, tr('ترم جدید', 'New term'), '');
+              if (n != null) openTerm(n);
+            }),
+        title(tr('آرشیو', 'Archive')),
+        if (terms.isEmpty) card(Text(tr('ترم آرشیوشده‌ای نداری', 'No archived terms'))),
+        for (final (i, t) in terms.indexed)
+          card(
+            Row(children: [
+              Expanded(
+                  child: Text('${t['name']} · ${(t['courses'] as List).length} ${tr('درس', 'courses')}\n${tr('برای باز کردن لمس کن', 'Tap to open')}')),
+              IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () async {
+                    final ok = await dialog(context, tr('حذف ترم', 'Delete term'), (set) => [
+                          Text(tr('همه‌ی اطلاعات «${t['name']}» پاک شود؟ برگشت ندارد. برای حذف «ذخیره» را بزن.',
+                              'Delete all data of "${t['name']}"? This cannot be undone. Press Save to delete.')),
+                        ]);
+                    if (ok) change(() => terms.remove(t));
+                  }),
+            ]),
+            color: pastels[i % pastels.length],
+            onTap: () => openTerm(t['name'], t),
+          ),
+      ];
 
   // ---------- آمار و معدل ----------
   Widget progressRow(String label, double value, String text, Color color) => Padding(
