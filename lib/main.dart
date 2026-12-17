@@ -1193,6 +1193,33 @@ class _NoteEditorState extends State<NoteEditor> {
         onChanged: (v) => auto(() => m[key] = v),
       );
 
+  Widget toggle(String key, IconData icon, String tip) => IconButton(
+      tooltip: tip,
+      isSelected: n[key] == true,
+      style: IconButton.styleFrom(backgroundColor: n[key] == true ? pastels[1] : null, foregroundColor: n[key] == true ? ink : null),
+      icon: Icon(icon),
+      onPressed: () => auto(() => n[key] = n[key] != true));
+
+  void resize(int step) => auto(() => n['size'] = ((n['size'] ?? 16) + step).clamp(12, 32));
+
+  // تنظیمات ظاهری روی کل متن همین جزوه اعمال می‌شود
+  Widget toolbar() => Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 4, children: [
+        toggle('bold', Icons.format_bold, tr('ضخیم', 'Bold')),
+        toggle('italic', Icons.format_italic, tr('مورب', 'Italic')),
+        toggle('under', Icons.format_underlined, tr('زیرخط', 'Underline')),
+        toggle('strike', Icons.format_strikethrough, tr('خط‌خورده', 'Strikethrough')),
+        toggle('mark', Icons.border_color, tr('هایلایت', 'Highlight')),
+        IconButton(tooltip: tr('کوچک‌تر', 'Smaller'), icon: const Icon(Icons.text_decrease), onPressed: () => resize(-2)),
+        IconButton(tooltip: tr('بزرگ‌تر', 'Larger'), icon: const Icon(Icons.text_increase), onPressed: () => resize(2)),
+        for (final color in const <int?>[null, 0xFF0A8F8F, 0xFFD6459B, 0xFF7357D9, 0xFFE07A1F])
+          InkWell(
+              onTap: () => auto(() => n['ink'] = color),
+              child: CircleAvatar(
+                  radius: 12,
+                  backgroundColor: color == null ? Colors.grey : Color(color),
+                  child: n['ink'] == color ? const Icon(Icons.check, size: 14, color: Colors.white) : null)),
+      ]);
+
   @override
   Widget build(BuildContext context) {
     final checks = n['checks'] as List;
@@ -1205,7 +1232,20 @@ class _NoteEditorState extends State<NoteEditor> {
             ChoiceChip(
                 label: Text(c['name']), selected: n['course'] == c['id'], onSelected: (_) => auto(() => n['course'] = c['id'])),
         ]),
-        field(n, 'body', tr('جزوه‌ات را بنویس…', 'Write your note…'), lines: null),
+        toolbar(),
+        field(n, 'body', tr('جزوه‌ات را بنویس…', 'Write your note…'),
+            lines: null,
+            style: TextStyle(
+              fontSize: (n['size'] ?? 16).toDouble(),
+              fontWeight: n['bold'] == true ? FontWeight.bold : FontWeight.normal,
+              fontStyle: n['italic'] == true ? FontStyle.italic : FontStyle.normal,
+              decoration: TextDecoration.combine([
+                if (n['under'] == true) TextDecoration.underline,
+                if (n['strike'] == true) TextDecoration.lineThrough,
+              ]),
+              color: n['ink'] == null ? null : Color(n['ink']),
+              backgroundColor: n['mark'] == true ? const Color(0x88F4F6A8) : null,
+            )),
         const Divider(),
         for (final c in checks)
           Row(key: ObjectKey(c), children: [
