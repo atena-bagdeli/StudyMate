@@ -42,10 +42,15 @@ class App extends StatefulWidget {
 class _AppState extends State<App> {
   int tab = 0;
   bool splash = true;
+  String? openCourse;
+  bool weekly = false;
+  Timer? minute;
 
   @override
   void initState() {
     super.initState();
+    // هر ۳۰ ثانیه یادآور کلاس‌ها تازه می‌شود
+    minute = Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
     Future.delayed(const Duration(milliseconds: 1200), () {
       if (mounted) setState(() => splash = false);
     });
@@ -100,14 +105,14 @@ class _AppState extends State<App> {
         final body = Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
-            child: ListView(key: ValueKey(tab), padding: const EdgeInsets.fromLTRB(18, 16, 18, 90), children: page(context)),
+            child: ListView(key: ValueKey(tab), padding: const EdgeInsets.fromLTRB(18, 16, 18, 90), children: [...reminders(), ...page(context)]),
           ),
         );
         return Scaffold(
           body: SafeArea(
             child: wide ? Row(children: [sidebar(), Expanded(child: body)]) : body,
           ),
-          floatingActionButton: tab == 1 || tab == 2 || tab == 5
+          floatingActionButton: (tab == 1 && openCourse == null) || tab == 2 || tab == 5
               ? FloatingActionButton(
                   backgroundColor: teal,
                   foregroundColor: Colors.white,
@@ -122,7 +127,7 @@ class _AppState extends State<App> {
               ? null
               : NavigationBar(
                   selectedIndex: bar.contains(tab) ? bar.indexOf(tab) : bar.length,
-                  onDestinationSelected: (i) => setState(() => tab = i < bar.length ? bar[i] : 11),
+                  onDestinationSelected: (i) => setState(() { openCourse = null; tab = i < bar.length ? bar[i] : 11; }),
                   destinations: [
                     for (final i in bar)
                       NavigationDestination(
@@ -150,7 +155,7 @@ class _AppState extends State<App> {
                 dense: true,
                 leading: Icon(pages[i].$3, color: tab == i ? ink : Colors.white),
                 title: Text(pageName(i), style: TextStyle(color: tab == i ? ink : Colors.white)),
-                onTap: () => setState(() => tab = i),
+                onTap: () => setState(() { openCourse = null; tab = i; }),
               ),
             ),
         ]),
@@ -158,11 +163,16 @@ class _AppState extends State<App> {
 
   List<Widget> page(BuildContext context) {
     if (tab == 0) return home(context);
-    if (tab == 1) return courseList(context);
+    if (tab == 1) {
+      final found = courses.where((c) => c['id'] == openCourse);
+      return found.isEmpty ? courseList(context) : courseDetails(context, found.first);
+    }
     if (tab == 2) return taskList(context);
     if (tab == 3) return examList(context);
+    if (tab == 4) return calendar(context);
     if (tab == 5) return noteList(context);
     if (tab == 7) return timerPage();
+    if (tab == 8) return statsPage(context);
     if (tab == 10) {
       return [
         title(pageName(10)),
@@ -374,7 +384,7 @@ class _AppState extends State<App> {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(c['name'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              Text([c['prof'], c['time'], c['room']].where((x) => x != '').join(' · '),
+              Text([c['prof'], schedule(c), c['room']].where((x) => x != '').join(' · '),
                   style: const TextStyle(fontSize: 12)),
               Text(
                   tr('${tasks.where((t) => t['course'] == c['id'] && t['done'] != true).length} تکلیف باز',
@@ -385,13 +395,18 @@ class _AppState extends State<App> {
           IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => change(() => courses.remove(c))),
         ]),
         color: pastels[c['color']],
-        onTap: () => editCourse(context, c),
+        onTap: () => setState(() { tab = 1; openCourse = c['id']; }),
       );
 
   List<Widget> courseList(BuildContext context) => [
         title(tr('درس‌های من', 'My courses')),
+        Wrap(spacing: 8, children: [
+          ChoiceChip(label: Text(tr('درس‌ها', 'Courses')), selected: !weekly, onSelected: (_) => setState(() => weekly = false)),
+          ChoiceChip(label: Text(tr('برنامه‌ی هفتگی', 'Weekly plan')), selected: weekly, onSelected: (_) => setState(() => weekly = true)),
+        ]),
+        const SizedBox(height: 12),
         if (courses.isEmpty) card(Text(tr('با + اولین درس را اضافه کن', 'Tap + to add a course'))),
-        for (final c in courses) courseCard(context, c),
+        if (weekly) ...weekPlan() else for (final c in courses) courseCard(context, c),
       ];
 
   List<Widget> taskList(BuildContext context) => [
@@ -428,16 +443,16 @@ class _AppState extends State<App> {
   Future<void> editCourse(BuildContext context, [Map<String, dynamic>? old]) async {
     final name = TextEditingController(text: old?['name']),
         prof = TextEditingController(text: old?['prof']),
-        time = TextEditingController(text: old?['time']),
         room = TextEditingController(text: old?['room']);
     final days = Set<int>.from(old?['days'] ?? []);
+    final times = <String, String>{for (final d in days) '$d': timeOf(old!, d)};
+    var remind = old?['remind'] != false;
     var color = (old?['color'] ?? courses.length % pastels.length) as int;
     const week = [6, 7, 1, 2, 3, 4, 5];
     final names = fa ? ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'] : ['Sa', 'Su', 'Mo', 'Tu', 'We', 'Th', 'Fr'];
     final ok = await dialog(context, tr('درس', 'Course'), (set) => [
           input(name, tr('نام درس', 'Course name')),
           input(prof, tr('نام استاد', 'Professor')),
-          input(time, tr('ساعت کلاس', 'Class time')),
           input(room, tr('محل کلاس', 'Location')),
           const SizedBox(height: 10),
           Wrap(spacing: 4, children: [
@@ -447,6 +462,20 @@ class _AppState extends State<App> {
                   selected: days.contains(week[i]),
                   onSelected: (v) => set(() => v ? days.add(week[i]) : days.remove(week[i]))),
           ]),
+          for (var i = 0; i < 7; i++)
+            if (days.contains(week[i]))
+              TextButton.icon(
+                  icon: const Icon(Icons.schedule),
+                  label: Text('${names[i]}: ${(times['${week[i]}'] ?? '') == '' ? tr('انتخاب ساعت', 'Pick time') : times['${week[i]}']}'),
+                  onPressed: () async {
+                    final t = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 8, minute: 0));
+                    if (t != null) {
+                      set(() => times['${week[i]}'] =
+                          '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}');
+                    }
+                  }),
+          SwitchListTile(
+              title: Text(tr('یادآور کلاس', 'Class reminder')), value: remind, onChanged: (v) => set(() => remind = v)),
           const SizedBox(height: 10),
           Wrap(spacing: 8, children: [
             for (var i = 0; i < pastels.length; i++)
@@ -459,7 +488,7 @@ class _AppState extends State<App> {
     if (!ok || name.text.trim().isEmpty) return;
     change(() {
       final c = old ?? <String, dynamic>{'id': DateTime.now().toIso8601String()};
-      c.addAll({'name': name.text.trim(), 'prof': prof.text, 'time': time.text, 'room': room.text, 'days': days.toList(), 'color': color});
+      c.addAll({'name': name.text.trim(), 'prof': prof.text, 'times': times, 'remind': remind, 'room': room.text, 'days': days.toList(), 'color': color});
       if (old == null) courses.add(c);
     });
   }
@@ -555,6 +584,299 @@ class _AppState extends State<App> {
     if (ok) change(() => c['exam'] = {'date': date.toIso8601String(), 'time': time.text, 'room': room.text});
   }
 
+  // ---------- آمار و معدل ----------
+  Widget progressRow(String label, double value, String text, Color color) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [Expanded(child: Text(label)), Text(text)]),
+          const SizedBox(height: 4),
+          LinearProgressIndicator(value: value, minHeight: 10, borderRadius: BorderRadius.circular(8), color: color),
+        ]),
+      );
+
+  List<Widget> statsPage(BuildContext context) {
+    final now = DateTime.now();
+    final days = [for (var i = 6; i >= 0; i--) DateTime(now.year, now.month, now.day - i)];
+    final daily = [
+      for (final d in days) sessions.where((x) => sameDay(x['date'], d)).fold(0, (a, x) => a + (x['sec'] as int))
+    ];
+    int ofCourse(Map c) => sessions.where((x) => x['course'] == c['id']).fold(0, (a, x) => a + (x['sec'] as int));
+    final total = sessions.fold(0, (a, x) => a + (x['sec'] as int));
+    final topDay = daily.fold(1, (a, b) => a > b ? a : b);
+    final topCourse = courses.fold(1, (a, c) => a > ofCourse(c) ? a : ofCourse(c));
+    final done = tasks.where((t) => t['done'] == true).length;
+    final overdue = tasks.where((t) => t['done'] != true && daysLeft(t) < 0).length;
+    final graded = courses.where((c) => c['grade'] != null).toList();
+    final units = graded.fold(0.0, (a, c) => a + c['units']);
+    final gpa = units == 0 ? null : graded.fold(0.0, (a, c) => a + c['grade'] * c['units']) / units;
+
+    return [
+      title(pageName(8)),
+      card(
+        Column(children: [
+          Text(tr('معدل ترم', 'Term GPA')),
+          Text(gpa == null ? '—' : gpa.toStringAsFixed(2), style: const TextStyle(fontSize: 40, fontWeight: FontWeight.bold)),
+          Text(tr('مجموع مطالعه: ${clock(total)}', 'Total study: ${clock(total)}')),
+        ]),
+        color: teal,
+      ),
+      card(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(tr('مطالعه‌ی هفت روز اخیر (دقیقه)', 'Last 7 days (minutes)'), style: const TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 140,
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            for (var i = 0; i < 7; i++)
+              Expanded(
+                child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  Text('${daily[i] ~/ 60}', style: const TextStyle(fontSize: 11)),
+                  Container(
+                    width: 20,
+                    height: 6 + 90 * daily[i] / topDay,
+                    decoration: BoxDecoration(color: pastels[1], borderRadius: BorderRadius.circular(10)),
+                  ),
+                  Text(dayName(days[i].weekday).substring(0, fa ? 1 : 2), style: const TextStyle(fontSize: 11)),
+                ]),
+              ),
+          ]),
+        ),
+      ])),
+      card(Column(children: [
+        progressRow(tr('تکالیف انجام‌شده', 'Completed tasks'), tasks.isEmpty ? 0 : done / tasks.length,
+            '${tasks.isEmpty ? 0 : (done * 100 / tasks.length).round()}%', teal),
+        Text(tr('عقب‌افتاده: $overdue', 'Overdue: $overdue')),
+      ])),
+      title(tr('مطالعه‌ی هر درس', 'Study per course')),
+      card(Column(children: [
+        if (courses.isEmpty) Text(tr('درسی ثبت نشده', 'No courses yet')),
+        for (final c in courses) progressRow(c['name'], ofCourse(c) / topCourse, clock(ofCourse(c)), Colors.pinkAccent),
+      ])),
+      title(tr('نمرات (برای ثبت لمس کن)', 'Grades (tap to edit)')),
+      for (final c in courses)
+        card(
+          Row(children: [
+            Expanded(child: Text(c['name'])),
+            Text(c['grade'] == null ? '—' : tr('${c['grade']} · ${c['units']} واحد', '${c['grade']} · ${c['units']} units')),
+          ]),
+          color: pastels[c['color']],
+          onTap: () => editGrade(context, c),
+        ),
+    ];
+  }
+
+  Future<void> editGrade(BuildContext context, Map<String, dynamic> c) async {
+    double? read(String text) {
+      var t = text.trim().replaceAll('٫', '.').replaceAll('/', '.');
+      for (var i = 0; i < 10; i++) {
+        t = t.replaceAll('۰۱۲۳۴۵۶۷۸۹'[i], '$i');
+      }
+      return double.tryParse(t);
+    }
+
+    final grade = TextEditingController(text: c['grade']?.toString()),
+        units = TextEditingController(text: c['units']?.toString() ?? '3');
+    final ok = await dialog(context, c['name'], (set) => [
+          input(grade, tr('نمره از ۲۰ (خالی = حذف)', 'Grade out of 20 (empty = remove)')),
+          input(units, tr('تعداد واحد', 'Units')),
+        ]);
+    if (!ok) return;
+    final g = read(grade.text), u = read(units.text);
+    if (grade.text.trim().isEmpty) {
+      change(() => c.remove('grade'));
+    } else if (g != null && g >= 0 && g <= 20 && u != null && u > 0) {
+      change(() {
+        c['grade'] = g;
+        c['units'] = u;
+      });
+    }
+  }
+
+  // ---------- ساعت کلاس، برنامه‌ی هفتگی، یادآور ----------
+  String timeOf(Map c, int day) => c['times']?['$day'] ?? c['time'] ?? '';
+
+  String dayName(int d) => tr(
+      const ['دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنج‌شنبه', 'جمعه', 'شنبه', 'یکشنبه'][d - 1],
+      const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d - 1]);
+
+  String schedule(Map c) => (c['days'] as List).map((d) => '${dayName(d)} ${timeOf(c, d)}'.trim()).join('، ');
+
+  List<Widget> weekPlan() => [
+        for (final d in const [6, 7, 1, 2, 3, 4, 5])
+          if (classesOn2(d).isNotEmpty) ...[
+            title(dayName(d)),
+            for (final c in classesOn2(d))
+              card(
+                Row(children: [
+                  Text(timeOf(c, d) == '' ? '—' : timeOf(c, d), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(width: 16),
+                  Expanded(child: Text('${c['name']}  ${c['room']}')),
+                ]),
+                color: pastels[c['color']],
+                onTap: () => setState(() => openCourse = c['id']),
+              ),
+          ],
+      ];
+
+  List<Map<String, dynamic>> classesOn2(int day) =>
+      courses.where((c) => (c['days'] as List).contains(day)).toList()
+        ..sort((a, b) => timeOf(a, day).compareTo(timeOf(b, day)));
+
+  // تا ۳۰ دقیقه قبل از کلاس، بالای صفحه نمایش داده می‌شود
+  List<Widget> reminders() {
+    final now = DateTime.now();
+    final out = <Widget>[];
+    for (final c in classesOn2(now.weekday)) {
+      final p = timeOf(c, now.weekday).split(':');
+      if (c['remind'] == false || p.length != 2) continue;
+      final h = int.tryParse(p[0]), m = int.tryParse(p[1]);
+      if (h == null || m == null) continue;
+      final left = h * 60 + m - (now.hour * 60 + now.minute);
+      if (left >= 0 && left <= 30) {
+        out.add(card(
+            Row(children: [
+              const Icon(Icons.notifications_active),
+              const SizedBox(width: 10),
+              Expanded(child: Text(tr('$left دقیقه تا کلاس ${c['name']}', '${c['name']} starts in $left min'))),
+            ]),
+            color: pastels[4]));
+      }
+    }
+    return out;
+  }
+
+  // ---------- صفحه‌ی درس ----------
+  List<Widget> courseDetails(BuildContext context, Map<String, dynamic> c) {
+    final myTasks = sortedTasks.where((t) => t['course'] == c['id']).toList();
+    final myNotes = notes.where((n) => n['course'] == c['id']).toList();
+    final total = sessions.where((x) => x['course'] == c['id']).fold(0, (a, x) => a + (x['sec'] as int));
+    final exam = c['exam'];
+    return [
+      Row(children: [
+        IconButton(icon: const Icon(Icons.arrow_back), onPressed: () => setState(() => openCourse = null)),
+        const Spacer(),
+        FilledButton.icon(
+            icon: const Icon(Icons.edit), label: Text(tr('ویرایش', 'Edit')), onPressed: () => editCourse(context, c)),
+      ]),
+      const SizedBox(height: 10),
+      card(
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(c['name'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          if (c['prof'] != '') Text('${tr('استاد', 'Professor')}: ${c['prof']}'),
+          if (c['room'] != '') Text('${tr('محل', 'Location')}: ${c['room']}'),
+          Text(schedule(c)),
+          Text('${tr('مجموع مطالعه', 'Studied')}: ${clock(total)}'),
+        ]),
+        color: pastels[c['color']],
+      ),
+      title(tr('امتحان', 'Exam')),
+      card(
+        Text(exam == null
+            ? tr('ثبت نشده، برای افزودن لمس کن', 'Not set, tap to add')
+            : '${dateText(exam['date'])} · ${exam['time']} · ${exam['room']} · ${countdown(exam['date'])}'),
+        onTap: () => editExam(context, c),
+      ),
+      title(tr('تکالیف', 'Assignments')),
+      if (myTasks.isEmpty) card(Text(tr('تکلیفی ثبت نشده', 'No assignments'))),
+      for (final t in myTasks) taskCard(context, t),
+      title(tr('جزوه‌ها', 'Notes')),
+      TextButton.icon(
+          icon: const Icon(Icons.add),
+          label: Text(tr('جزوه‌ی جدید', 'New note')),
+          onPressed: () {
+            noteCourse = c['id'];
+            openNote(context);
+            noteCourse = null;
+          }),
+      for (final n in myNotes)
+        card(Text(n['title'] == '' ? tr('بدون عنوان', 'Untitled') : n['title']), onTap: () => openNote(context, n)),
+    ];
+  }
+
+  // ---------- تقویم ----------
+  int monthOffset = 0;
+  DateTime picked = DateTime.now();
+
+  bool sameDay(String iso, DateTime d) {
+    final x = DateTime.parse(iso);
+    return x.year == d.year && x.month == d.month && x.day == d.day;
+  }
+
+  List<Map<String, dynamic>> classesOn(DateTime d) => courses.where((c) => (c['days'] as List).contains(d.weekday)).toList();
+  List<Map<String, dynamic>> tasksOn(DateTime d) => tasks.where((t) => sameDay(t['due'], d)).toList();
+  List<Map<String, dynamic>> examsOn(DateTime d) =>
+      courses.where((c) => c['exam'] != null && sameDay(c['exam']['date'], d)).toList();
+
+  // روزهای ماه و عنوان آن (شمسی یا میلادی)
+  (String, List<DateTime>) month() {
+    final now = DateTime.now();
+    if (fa) {
+      final j = Jalali.fromDateTime(now);
+      final total = j.year * 12 + j.month - 1 + monthOffset;
+      final first = Jalali(total ~/ 12, total % 12 + 1, 1);
+      final g = first.toDateTime();
+      return (
+        '${first.formatter.mN} ${first.year}',
+        [for (var i = 0; i < first.monthLength; i++) DateTime(g.year, g.month, g.day + i)]
+      );
+    }
+    final first = DateTime(now.year, now.month + monthOffset);
+    const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final length = DateTime(first.year, first.month + 1, 0).day;
+    return ('${names[first.month - 1]} ${first.year}', [for (var i = 0; i < length; i++) DateTime(first.year, first.month, i + 1)]);
+  }
+
+  List<Widget> calendar(BuildContext context) {
+    final (name, days) = month();
+    final blanks = fa ? (days.first.weekday + 1) % 7 : days.first.weekday - 1;
+    final heads = fa ? ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    final today = DateTime.now();
+    final events = [
+      for (final c in examsOn(picked)) (Icons.school, '${tr('امتحان', 'Exam')}: ${c['name']} ${c['exam']['time']}', 0),
+      for (final t in tasksOn(picked)) (Icons.task_alt, '${tr('ددلاین', 'Due')}: ${t['title']}', 1),
+      for (final c in classesOn(picked)) (Icons.menu_book, '${tr('کلاس', 'Class')}: ${c['name']} ${timeOf(c, picked.weekday)}', c['color'] as int),
+      for (final x in sessions.where((x) => sameDay(x['date'], picked)))
+        (Icons.timer, '${tr('مطالعه', 'Study')}: ${courseName(x['course'])} ${clock(x['sec'])}', 3),
+    ];
+    return [
+      title(pageName(4)),
+      card(Column(children: [
+        Row(children: [
+          IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => setState(() => monthOffset--)),
+          Expanded(child: Text(name, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold))),
+          IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => setState(() => monthOffset++)),
+        ]),
+        GridView.count(crossAxisCount: 7, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), children: [
+          for (final h in heads) Center(child: Text(h, style: const TextStyle(fontSize: 12))),
+          for (var i = 0; i < blanks; i++) const SizedBox(),
+          for (final d in days)
+            InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => setState(() => picked = d),
+              child: Container(
+                margin: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: sameDay(picked.toIso8601String(), d) ? teal : null,
+                  border: sameDay(today.toIso8601String(), d) ? Border.all(color: Colors.pinkAccent, width: 2) : null,
+                ),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Text('${fa ? Jalali.fromDateTime(d).day : d.day}',
+                      style: TextStyle(color: sameDay(picked.toIso8601String(), d) ? Colors.white : null)),
+                  // نقطه: امتحان یا ددلاین
+                  if (examsOn(d).isNotEmpty || tasksOn(d).isNotEmpty)
+                    const CircleAvatar(radius: 3, backgroundColor: Colors.pinkAccent),
+                ]),
+              ),
+            ),
+        ]),
+      ])),
+      title(dateText(picked.toIso8601String())),
+      if (events.isEmpty) card(Text(tr('برنامه‌ای برای این روز نیست 🌿', 'Nothing on this day 🌿'))),
+      for (final e in events)
+        card(Row(children: [Icon(e.$1), const SizedBox(width: 10), Expanded(child: Text(e.$2))]), color: pastels[e.$3]),
+    ];
+  }
+
   // ---------- جزوه‌ها ----------
   String query = '';
   String? noteCourse;
@@ -636,6 +958,7 @@ class _AppState extends State<App> {
   @override
   void dispose() {
     ticker?.cancel();
+    minute?.cancel();
     super.dispose();
   }
 
