@@ -28,7 +28,7 @@ class Ev {
 }
 
 // ذخیره‌ی محلی (در مرحله‌ی ۲ با دیتابیس جایگزین می‌شود)
-bool fa = true, dark = false, remindClass = true, remindTask = true;
+bool jalali = true, fa = true, dark = false, remindClass = true, remindTask = true;
 List<Map<String, dynamic>> courses = [], tasks = [], sessions = [], notes = [];
 List<Map<String, dynamic>> terms = []; // ترم‌های آرشیوشده
 String termName = '';
@@ -37,7 +37,7 @@ String tr(String f, String e) => fa ? f : e;
 
 Future<void> save() async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'remindClass': remindClass, 'remindTask': remindTask, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName, 'voices': voices}));
+  await p.setString('studymate', jsonEncode({'fa': fa, 'jalali': jalali, 'dark': dark, 'remindClass': remindClass, 'remindTask': remindTask, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName, 'voices': voices}));
 }
 
 Future<void> main() async {
@@ -47,6 +47,7 @@ Future<void> main() async {
     final d = jsonDecode(raw);
     fa = d['fa'];
     dark = d['dark'];
+    jalali = d['jalali'] ?? true;
     remindClass = d['remindClass'] ?? true;
     remindTask = d['remindTask'] ?? true;
     courses = List<Map<String, dynamic>>.from(d['courses']);
@@ -220,6 +221,8 @@ class _AppState extends State<App> {
             title: Text(tr('یادآور کلاس', 'Class reminders')), value: remindClass, onChanged: (v) => change(() => remindClass = v))),
         card(SwitchListTile(
             title: Text(tr('یادآور ددلاین تکالیف', 'Deadline reminders')), value: remindTask, onChanged: (v) => change(() => remindTask = v))),
+        card(SwitchListTile(
+            title: Text(tr('تقویم شمسی', 'Persian (Jalali) calendar')), value: jalali, onChanged: (v) => change(() => jalali = v))),
         card(SwitchListTile(title: const Text('English'), value: !fa, onChanged: (v) => change(() => fa = !v))),
         ...dataTools(context),
         card(Text(tr('StudyMate، برنامه‌ریز تحصیلی آفلاین', 'StudyMate, an offline study planner')), color: pastels[1]),
@@ -345,7 +348,7 @@ class _AppState extends State<App> {
 
   String dateText(String iso) {
     final d = DateTime.parse(iso);
-    if (!fa) return '${d.year}/${d.month}/${d.day}';
+    if (!jalali) return '${d.year}/${d.month}/${d.day}';
     final j = Jalali.fromDateTime(d).formatter;
     return '${j.d} ${j.mN}';
   }
@@ -614,8 +617,7 @@ class _AppState extends State<App> {
                 icon: const Icon(Icons.event),
                 label: Text(dateText(due.toIso8601String())),
                 onPressed: () async {
-                  final d = await showDatePicker(
-                      context: context, initialDate: due, firstDate: DateTime(2020), lastDate: DateTime(2040));
+                  final d = await pickDate(context, due);
                   if (d != null) set(() => due = d);
                 }),
             TextButton.icon(
@@ -722,8 +724,7 @@ class _AppState extends State<App> {
               icon: const Icon(Icons.event),
               label: Text(dateText(date.toIso8601String())),
               onPressed: () async {
-                final d = await showDatePicker(
-                    context: context, initialDate: date, firstDate: DateTime(2020), lastDate: DateTime(2040));
+                final d = await pickDate(context, date);
                 if (d != null) set(() => date = d);
               }),
           input(time, tr('ساعت امتحان', 'Time')),
@@ -1183,7 +1184,7 @@ class _AppState extends State<App> {
   // ---------- ساعت کلاس، برنامه‌ی هفتگی، یادآور ----------
   String timeOf(Map c, int day) => c['times']?['$day'] ?? c['time'] ?? '';
 
-  int rank(int d) => fa ? (d + 1) % 7 : d - 1; // شنبه اول (فارسی) یا دوشنبه اول (انگلیسی)
+  int rank(int d) => jalali ? (d + 1) % 7 : d - 1; // شنبه اول (فارسی) یا دوشنبه اول (انگلیسی)
 
   List<Map<String, dynamic>> get sortedCourses {
     int key(Map c) {
@@ -1198,7 +1199,7 @@ class _AppState extends State<App> {
 
   (String, String) dayMonth(String iso) {
     final d = DateTime.parse(iso);
-    if (fa) {
+    if (jalali) {
       final f = Jalali.fromDateTime(d).formatter;
       return (f.d, f.mN);
     }
@@ -1426,7 +1427,7 @@ class _AppState extends State<App> {
   // روزهای ماه و عنوان آن (شمسی یا میلادی)
   (String, List<DateTime>) month() {
     final now = DateTime.now();
-    if (fa) {
+    if (jalali) {
       final j = Jalali.fromDateTime(now);
       final total = j.year * 12 + j.month - 1 + monthOffset;
       final first = Jalali(total ~/ 12, total % 12 + 1, 1);
@@ -1445,7 +1446,7 @@ class _AppState extends State<App> {
   bool monthView = true;
 
   String monthTitle(DateTime d) {
-    if (fa) {
+    if (jalali) {
       final j = Jalali.fromDateTime(d);
       return '${j.formatter.mN} ${j.year}';
     }
@@ -1476,7 +1477,7 @@ class _AppState extends State<App> {
             color: sel ? teal : null,
             border: isToday && !sel ? Border.all(color: maroon, width: 2) : null,
           ),
-          child: Text('${fa ? Jalali.fromDateTime(d).day : d.day}',
+          child: Text('${jalali ? Jalali.fromDateTime(d).day : d.day}',
               style: TextStyle(color: sel ? Colors.white : null, fontWeight: sel ? FontWeight.bold : null)),
         ),
         const SizedBox(height: 3),
@@ -1495,14 +1496,66 @@ class _AppState extends State<App> {
     );
   }
 
+  List<String> get weekHeads => jalali
+      ? (fa ? ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'] : ['Sa', 'Su', 'Mo', 'Tu', 'We', 'Th', 'Fr'])
+      : (fa ? ['د', 'س', 'چ', 'پ', 'ج', 'ش', 'ی'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']);
+
+  Future<DateTime?> pickDate(BuildContext context, DateTime initial) async {
+    if (!jalali) {
+      return showDatePicker(context: context, initialDate: initial, firstDate: DateTime(2020), lastDate: DateTime(2040));
+    }
+    var shown = Jalali.fromDateTime(initial);
+    final chosen = Jalali.fromDateTime(initial);
+    return showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        final first = Jalali(shown.year, shown.month, 1);
+        final blanks = (first.toDateTime().weekday + 1) % 7;
+        return AlertDialog(
+          title: Row(children: [
+            IconButton(
+                icon: const Icon(Icons.chevron_left),
+                onPressed: () => set(() => shown = shown.month == 1 ? Jalali(shown.year - 1, 12, 1) : Jalali(shown.year, shown.month - 1, 1))),
+            Expanded(child: Text('${shown.formatter.mN} ${shown.year}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 16))),
+            IconButton(
+                icon: const Icon(Icons.chevron_right),
+                onPressed: () => set(() => shown = shown.month == 12 ? Jalali(shown.year + 1, 1, 1) : Jalali(shown.year, shown.month + 1, 1))),
+          ]),
+          content: SizedBox(
+            width: 320,
+            child: GridView.count(crossAxisCount: 7, shrinkWrap: true, children: [
+              for (final h in weekHeads) Center(child: Text(h, style: const TextStyle(fontSize: 12))),
+              for (var i = 0; i < blanks; i++) const SizedBox(),
+              for (var day = 1; day <= first.monthLength; day++)
+                InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => Navigator.pop(ctx, Jalali(shown.year, shown.month, day).toDateTime()),
+                  child: Container(
+                    margin: const EdgeInsets.all(3),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: chosen.year == shown.year && chosen.month == shown.month && chosen.day == day ? teal : null),
+                    child: Text('$day',
+                        style: TextStyle(color: chosen.year == shown.year && chosen.month == shown.month && chosen.day == day ? Colors.white : null)),
+                  ),
+                ),
+            ]),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('لغو', 'Cancel')))],
+        );
+      }),
+    );
+  }
+
   Widget calendarCard() {
-    final heads = fa ? ['ش', 'ی', 'د', 'س', 'چ', 'پ', 'ج'] : ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    final heads = weekHeads;
     late final String name;
     late final Widget body;
     if (monthView) {
       final (n, days) = month();
       name = n;
-      final blanks = fa ? (days.first.weekday + 1) % 7 : days.first.weekday - 1;
+      final blanks = jalali ? (days.first.weekday + 1) % 7 : days.first.weekday - 1;
       body = GridView.count(
         crossAxisCount: 7,
         shrinkWrap: true,
@@ -1515,7 +1568,7 @@ class _AppState extends State<App> {
         ],
       );
     } else {
-      final start = picked.subtract(Duration(days: fa ? (picked.weekday + 1) % 7 : picked.weekday - 1));
+      final start = picked.subtract(Duration(days: jalali ? (picked.weekday + 1) % 7 : picked.weekday - 1));
       final week = [for (var i = 0; i < 7; i++) DateTime(start.year, start.month, start.day + i)];
       name = monthTitle(picked);
       body = Row(children: [
