@@ -16,7 +16,7 @@ const pastels = [Color(0xFFF2CDEA), Color(0xFFD3CEF5), Color(0xFFC9E7F1), Color(
 const ink = Color(0xFF17272C);
 
 // ذخیره‌ی محلی (در مرحله‌ی ۲ با دیتابیس جایگزین می‌شود)
-bool fa = true, dark = false;
+bool fa = true, dark = false, remindClass = true, remindTask = true;
 List<Map<String, dynamic>> courses = [], tasks = [], sessions = [], notes = [];
 List<Map<String, dynamic>> terms = []; // ترم‌های آرشیوشده
 String termName = '';
@@ -25,7 +25,7 @@ String tr(String f, String e) => fa ? f : e;
 
 Future<void> save() async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName, 'voices': voices}));
+  await p.setString('studymate', jsonEncode({'fa': fa, 'dark': dark, 'remindClass': remindClass, 'remindTask': remindTask, 'courses': courses, 'tasks': tasks, 'sessions': sessions, 'notes': notes, 'terms': terms, 'termName': termName, 'voices': voices}));
 }
 
 Future<void> main() async {
@@ -35,6 +35,8 @@ Future<void> main() async {
     final d = jsonDecode(raw);
     fa = d['fa'];
     dark = d['dark'];
+    remindClass = d['remindClass'] ?? true;
+    remindTask = d['remindTask'] ?? true;
     courses = List<Map<String, dynamic>>.from(d['courses']);
     tasks = List<Map<String, dynamic>>.from(d['tasks']);
     sessions = List<Map<String, dynamic>>.from(d['sessions'] ?? []);
@@ -119,7 +121,7 @@ class _AppState extends State<App> {
         final body = Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
-            child: ListView(key: ValueKey(tab), padding: const EdgeInsets.fromLTRB(18, 16, 18, 90), children: [...reminders(), ...page(context)]),
+            child: ListView(key: ValueKey(tab), padding: const EdgeInsets.fromLTRB(18, 16, 18, 90), children: [...reminders(context), ...page(context)]),
           ),
         );
         return Scaffold(
@@ -194,6 +196,10 @@ class _AppState extends State<App> {
         title(pageName(10)),
         card(SwitchListTile(
             title: Text(tr('تم تاریک', 'Dark mode')), value: dark, onChanged: (v) => change(() => dark = v))),
+        card(SwitchListTile(
+            title: Text(tr('یادآور کلاس', 'Class reminders')), value: remindClass, onChanged: (v) => change(() => remindClass = v))),
+        card(SwitchListTile(
+            title: Text(tr('یادآور ددلاین تکالیف', 'Deadline reminders')), value: remindTask, onChanged: (v) => change(() => remindTask = v))),
         card(SwitchListTile(title: const Text('English'), value: !fa, onChanged: (v) => change(() => fa = !v))),
         ...dataTools(context),
         card(Text(tr('StudyMate، برنامه‌ریز تحصیلی آفلاین', 'StudyMate, an offline study planner')), color: pastels[1]),
@@ -326,7 +332,8 @@ class _AppState extends State<App> {
   String courseName(String? id) =>
       courses.where((c) => c['id'] == id).map((c) => c['name'] as String).firstOrNull ?? tr('بدون درس', 'No course');
 
-  List<Map<String, dynamic>> get sortedTasks => [...tasks]..sort((a, b) => (a['due'] as String).compareTo(b['due']));
+  List<Map<String, dynamic>> get sortedTasks => [...tasks]..sort((a, b) => '${(a['due'] as String).substring(0, 10)} ${a['time'] ?? ''}'
+          .compareTo('${(b['due'] as String).substring(0, 10)} ${b['time'] ?? ''}'));
 
   Widget taskCard(BuildContext context, Map<String, dynamic> t) {
     final left = daysLeft(t), done = t['done'] == true;
@@ -346,7 +353,14 @@ class _AppState extends State<App> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(t['title'],
                 style: TextStyle(fontWeight: FontWeight.bold, decoration: done ? TextDecoration.lineThrough : null)),
-            Text('${courseName(t['course'])} · ${dateText(t['due'])} · $when', style: const TextStyle(fontSize: 12)),
+            Text('${courseName(t['course'])} · ${dateText(t['due'])} ${t['time'] ?? ''} · $when',
+                style: const TextStyle(fontSize: 12)),
+            if (!done && t['doing'] == true) Text(tr('⏳ در حال انجام', '⏳ In progress'), style: const TextStyle(fontSize: 12)),
+            if ((t['desc'] ?? '') != '')
+              Text(t['desc'], maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            if (((t['checks'] ?? []) as List).isNotEmpty)
+              Text('☑ ${(t['checks'] as List).where((c) => c['done'] == true).length}/${(t['checks'] as List).length}',
+                  style: const TextStyle(fontSize: 12)),
           ]),
         ),
         if (t['high'] == true) const Icon(Icons.flag, color: Colors.pinkAccent),
@@ -377,7 +391,7 @@ class _AppState extends State<App> {
       ]),
       card(Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
         for (final s in [
-          (open.length, tr('تکلیف باز', 'Open')),
+          (open.length, tr('انجام‌نشده', 'Open')),
           (open.where((t) => daysLeft(t) < 0).length, tr('عقب‌افتاده', 'Overdue')),
           (courses.length, tr('درس', 'Courses')),
         ])
@@ -391,7 +405,7 @@ class _AppState extends State<App> {
       if (today.isEmpty) card(Text(tr('امروز کلاسی نداری 🌿', 'No classes today 🌿')), color: pastels[3]),
       for (final c in today) courseCard(context, c),
       title(tr('ددلاین‌های نزدیک', 'Upcoming deadlines')),
-      if (open.isEmpty) card(Text(tr('تکلیف بازی نداری ✨', 'Nothing due ✨')), color: pastels[1]),
+      if (open.isEmpty) card(Text(tr('تکلیف انجام‌نشده‌ای نداری ✨', 'Nothing due ✨')), color: pastels[1]),
       for (final t in open.take(3)) taskCard(context, t),
     ];
   }
@@ -404,7 +418,7 @@ class _AppState extends State<App> {
               Text([c['prof'], schedule(c), c['room']].where((x) => x != '').join(' · '),
                   style: const TextStyle(fontSize: 12)),
               Text(
-                  tr('${tasks.where((t) => t['course'] == c['id'] && t['done'] != true).length} تکلیف باز',
+                  tr('${tasks.where((t) => t['course'] == c['id'] && t['done'] != true).length} تکلیف انجام‌نشده',
                       '${tasks.where((t) => t['course'] == c['id'] && t['done'] != true).length} open tasks'),
                   style: const TextStyle(fontSize: 12)),
             ]),
@@ -511,34 +525,83 @@ class _AppState extends State<App> {
   }
 
   Future<void> editTask(BuildContext context, [Map<String, dynamic>? old]) async {
-    final head = TextEditingController(text: old?['title']);
+    final head = TextEditingController(text: old?['title']), desc = TextEditingController(text: old?['desc']);
     var due = old == null ? DateTime.now() : DateTime.parse(old['due']);
     String? course = old?['course'];
-    var high = old?['high'] == true;
+    String time = old?['time'] ?? '';
+    int priority = old?['priority'] ?? (old?['high'] == true ? 2 : 1);
+    int status = old?['done'] == true ? 2 : old?['doing'] == true ? 1 : 0;
+    // کپی، تا با «لغو» تغییرات اعمال نشود
+    final checks = [for (final c in (old?['checks'] ?? [])) Map<String, dynamic>.from(c)];
     final ok = await dialog(context, tr('تکلیف', 'Assignment'), (set) => [
           input(head, tr('عنوان', 'Title')),
+          TextField(controller: desc, maxLines: 3, decoration: InputDecoration(labelText: tr('توضیحات', 'Description'))),
           const SizedBox(height: 10),
           Wrap(spacing: 6, children: [
             for (final c in courses)
-              ChoiceChip(
-                  label: Text(c['name']),
-                  selected: course == c['id'],
-                  onSelected: (_) => set(() => course = c['id'])),
+              ChoiceChip(label: Text(c['name']), selected: course == c['id'], onSelected: (_) => set(() => course = c['id'])),
           ]),
+          Wrap(children: [
+            TextButton.icon(
+                icon: const Icon(Icons.event),
+                label: Text(dateText(due.toIso8601String())),
+                onPressed: () async {
+                  final d = await showDatePicker(
+                      context: context, initialDate: due, firstDate: DateTime(2020), lastDate: DateTime(2040));
+                  if (d != null) set(() => due = d);
+                }),
+            TextButton.icon(
+                icon: const Icon(Icons.schedule),
+                label: Text(time == '' ? tr('ساعت تحویل', 'Due time') : time),
+                onPressed: () async {
+                  final t = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 23, minute: 59));
+                  if (t != null) {
+                    set(() => time = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}');
+                  }
+                }),
+          ]),
+          Text(tr('اولویت', 'Priority')),
+          Wrap(spacing: 6, children: [
+            for (final (i, label) in [tr('کم', 'Low'), tr('متوسط', 'Medium'), tr('زیاد', 'High')].indexed)
+              ChoiceChip(label: Text(label), selected: priority == i, onSelected: (_) => set(() => priority = i)),
+          ]),
+          const SizedBox(height: 8),
+          Text(tr('وضعیت', 'Status')),
+          Wrap(spacing: 6, children: [
+            for (final (i, label)
+                in [tr('شروع‌نشده', 'Not started'), tr('در حال انجام', 'In progress'), tr('انجام‌شده', 'Completed')].indexed)
+              ChoiceChip(label: Text(label), selected: status == i, onSelected: (_) => set(() => status = i)),
+          ]),
+          for (final c in checks)
+            Row(key: ObjectKey(c), children: [
+              Checkbox(value: c['done'], onChanged: (v) => set(() => c['done'] = v)),
+              Expanded(
+                  child: TextFormField(
+                      initialValue: c['text'],
+                      decoration: InputDecoration(hintText: tr('مورد', 'Item')),
+                      onChanged: (v) => c['text'] = v)),
+              IconButton(icon: const Icon(Icons.close, size: 16), onPressed: () => set(() => checks.remove(c))),
+            ]),
           TextButton.icon(
-              icon: const Icon(Icons.event),
-              label: Text(dateText(due.toIso8601String())),
-              onPressed: () async {
-                final d = await showDatePicker(
-                    context: context, initialDate: due, firstDate: DateTime(2020), lastDate: DateTime(2040));
-                if (d != null) set(() => due = d);
-              }),
-          SwitchListTile(title: Text(tr('مهم', 'High priority')), value: high, onChanged: (v) => set(() => high = v)),
+              icon: const Icon(Icons.add),
+              label: Text(tr('مورد چک‌لیست', 'Checklist item')),
+              onPressed: () => set(() => checks.add({'text': '', 'done': false}))),
         ]);
     if (!ok || head.text.trim().isEmpty) return;
     change(() {
-      final t = old ?? <String, dynamic>{'done': false};
-      t.addAll({'title': head.text.trim(), 'course': course, 'due': due.toIso8601String(), 'high': high});
+      final t = old ?? <String, dynamic>{};
+      t.addAll({
+        'title': head.text.trim(),
+        'desc': desc.text.trim(),
+        'course': course,
+        'due': due.toIso8601String(),
+        'time': time,
+        'priority': priority,
+        'high': priority == 2,
+        'done': status == 2,
+        'doing': status == 1,
+        'checks': checks,
+      });
       if (old == null) tasks.add(t);
     });
   }
@@ -1069,10 +1132,10 @@ class _AppState extends State<App> {
         ..sort((a, b) => timeOf(a, day).compareTo(timeOf(b, day)));
 
   // تا ۳۰ دقیقه قبل از کلاس، بالای صفحه نمایش داده می‌شود
-  List<Widget> reminders() {
+  List<Widget> reminders(BuildContext context) {
     final now = DateTime.now();
     final out = <Widget>[];
-    for (final c in classesOn2(now.weekday)) {
+    for (final c in remindClass ? classesOn2(now.weekday) : <Map<String, dynamic>>[]) {
       final p = timeOf(c, now.weekday).split(':');
       if (c['remind'] == false || p.length != 2) continue;
       final h = int.tryParse(p[0]), m = int.tryParse(p[1]);
@@ -1087,6 +1150,25 @@ class _AppState extends State<App> {
             ]),
             color: pastels[4]));
       }
+    }
+    // تکلیف‌های عقب‌افتاده، امروز و فردا
+    final urgent = remindTask ? sortedTasks.where((t) => t['done'] != true && daysLeft(t) <= 1).take(3) : <Map<String, dynamic>>[];
+    for (final t in urgent) {
+      final n = daysLeft(t);
+      final at = (t['time'] ?? '') == '' ? '' : ' ${tr('ساعت', 'at')} ${t['time']}';
+      final text = n < 0
+          ? tr('«${t['title']}» عقب افتاده', '"${t['title']}" is overdue')
+          : n == 0
+              ? tr('ددلاین «${t['title']}» امروز$at است', '"${t['title']}" is due today$at')
+              : tr('ددلاین «${t['title']}» فردا$at است', '"${t['title']}" is due tomorrow$at');
+      out.add(card(
+          Row(children: [
+            const Icon(Icons.assignment_late_outlined),
+            const SizedBox(width: 10),
+            Expanded(child: Text(text)),
+          ]),
+          color: pastels[0],
+          onTap: () => editTask(context, t)));
     }
     return out;
   }
